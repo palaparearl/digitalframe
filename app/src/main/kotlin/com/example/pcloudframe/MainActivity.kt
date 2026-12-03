@@ -145,9 +145,22 @@ class MainActivity : Activity() {
 
     private fun showSettings() {
         deactivateSlideshowBack()
-        stopTimeline()
-        loadingTimer?.let { screen.removeCallbacks(it) }
-        loadingTimer = null
+        if (::screen.isInitialized) {
+            slideTimer?.let { screen.removeCallbacks(it) }
+            slideTimer = null
+            stopTimeline()
+            loadingTimer?.let { screen.removeCallbacks(it) }
+            loadingTimer = null
+            releaseVideoPlayer()
+            if (::photoView.isInitialized) photoView.setImageDrawable(null)
+            clearPrefetchedPhoto()
+            prefetchingPhotoIndex = null
+            displayedPhoto?.recycle()
+            displayedPhoto = null
+        }
+        slideGeneration++
+        playlistGeneration++
+        items = emptyList()
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         screen = FrameLayout(this)
         val form = LinearLayout(this).apply {
@@ -497,14 +510,7 @@ class MainActivity : Activity() {
     }
 
     private fun exitSlideshow() {
-        deactivateSlideshowBack()
-        startActivity(
-            Intent(Intent.ACTION_MAIN).apply {
-                addCategory(Intent.CATEGORY_HOME)
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK
-            }
-        )
-        finish()
+        showSettings()
     }
 
     private fun getMediaLink(method: String, fileId: Long): String {
