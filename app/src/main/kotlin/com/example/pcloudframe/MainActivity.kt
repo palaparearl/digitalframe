@@ -2,6 +2,7 @@ package com.example.pcloudframe
 
 import android.app.Activity
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Bundle
@@ -15,7 +16,12 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import android.widget.VideoView
+import androidx.media3.common.MediaItem as PlayerMediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
 import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
@@ -37,6 +43,11 @@ private data class MediaItem(
     val isVideo: Boolean
 )
 
+private data class PrefetchedPhoto(
+    val index: Int,
+    val bitmap: Bitmap
+)
+
 class MainActivity : Activity() {
     private val worker = Executors.newSingleThreadExecutor()
     private val preferences by lazy { getSharedPreferences("frame", MODE_PRIVATE) }
@@ -46,14 +57,19 @@ class MainActivity : Activity() {
     private var items = emptyList<MediaItem>()
     private var currentIndex = 0
     private var slideGeneration = 0
+    private var playlistGeneration = 0
     private var slideTimer: Runnable? = null
+    private var videoPlayer: ExoPlayer? = null
+    private var prefetchedPhoto: PrefetchedPhoto? = null
+    private var prefetchingPhotoIndex: Int? = null
+    private var displayedPhoto: Bitmap? = null
 
     private lateinit var screen: FrameLayout
     private lateinit var status: TextView
     private lateinit var folderInput: EditText
     private lateinit var clientIdInput: EditText
     private lateinit var photoView: ImageView
-    private lateinit var videoView: VideoView
+    private lateinit var playerView: PlayerView
     private lateinit var nextButton: Button
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -78,6 +94,10 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         slideTimer?.let { screen.removeCallbacks(it) }
+        releaseVideoPlayer()
+        clearPrefetchedPhoto()
+        displayedPhoto?.recycle()
+        displayedPhoto = null
         worker.shutdownNow()
         super.onDestroy()
     }
@@ -230,6 +250,9 @@ class MainActivity : Activity() {
                 }
                 found.shuffle()
                 runOnUiThread {
+                    playlistGeneration++
+                    clearPrefetchedPhoto()
+                    prefetchingPhotoIndex = null
                     items = found
                     currentIndex = 0
                     showSlide()
@@ -254,7 +277,9 @@ class MainActivity : Activity() {
             val isImage = category == 1 || contentType.startsWith("image/") ||
                 extension in setOf("jpg", "jpeg", "png", "gif", "webp", "heic", "bmp")
             val isVideo = category == 2 || contentType.startsWith("video/") ||
-                extension in setOf("mp4", "m4v", "mov", "mkv", "webm", "3gp")
+                extension in setOf(
+                    "mp4", "m4v", "mov", "mkv", "webm", "3gp", "mpg", "mpeg", "mpe"
+                )
             val fileId = if (item.has("fileid")) {
                 item.optLong("fileid")
             } else {
@@ -270,8 +295,10 @@ class MainActivity : Activity() {
         if (items.isEmpty()) return
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         slideTimer?.let { screen.removeCallbacks(it) }
-        if (::videoView.isInitialized) videoView.stopPlayback()
+        releaseVideoPlayer()
         if (::photoView.isInitialized) photoView.setImageDrawable(null)
+        displayedPhoto?.recycle()
+        displayedPhoto = null
         val generation = ++slideGeneration
         val item = items[currentIndex]
         screen = FrameLayout(this).apply { setBackgroundColor(android.graphics.Color.BLACK) }
@@ -279,9 +306,14 @@ class MainActivity : Activity() {
             scaleType = ImageView.ScaleType.FIT_CENTER
             visibility = View.GONE
         }
-        videoView = VideoView(this).apply { visibility = View.GONE }
+        playerView = PlayerView(this).apply {
+            useController = false
+            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+            setShutterBackgroundColor(android.graphics.Color.BLACK)
+            visibility = View.GONE
+        }
         screen.addView(photoView, FrameLayout.LayoutParams(-1, -1))
-        screen.addView(videoView, FrameLayout.LayoutParams(-1, -1))
+        screen.addView(playerView, FrameLayout.LayoutParams(-1, -1))
 
         val overlay = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -304,9 +336,22 @@ class MainActivity : Activity() {
         setContentView(screen)
 
         status.text = "Loading ${item.name}…"
+        if (!item.isVideo) {
+            val cached = prefetchedPhoto
+            if (cached?.index == currentIndex) {
+                prefetchedPhoto = null
+                displayPhoto(cached.bitmap, item, generation)
+                return
+            }
+            if (prefetchingPhotoIndex == currentIndex) return
+        }
         worker.execute {
             try {
-                val link = getFileLink(item.fileId)
+                val link = if (item.isVideo) {
+                    getMediaLink("gethlslink", item.fileId)
+                } else {
+                    getMediaLink("getfilelink", item.fileId)
+                }
                 runOnUiThread {
                     if (generation == slideGeneration) {
                         if (item.isVideo) playVideo(link, item, generation)
@@ -323,10 +368,10 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun getFileLink(fileId: Long): String {
+    private fun getMediaLink(method: String, fileId: Long): String {
         val token = accessToken ?: error("pCloud session expired; reconnect.")
         val response = apiRequest(
-            "getfilelink",
+            method,
             mapOf("fileid" to fileId.toString(), "access_token" to token)
         )
         val host = response.optJSONArray("hosts")?.optString(0)
@@ -339,25 +384,11 @@ class MainActivity : Activity() {
 
     private fun loadPhoto(link: String, item: MediaItem, generation: Int) {
         worker.execute {
-            val temporary = File.createTempFile("frame-", ".media", cacheDir)
             try {
-                URL(link).openStream().use { input ->
-                    temporary.outputStream().use { output -> input.copyTo(output) }
-                }
-                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeFile(temporary.absolutePath, bounds)
-                val sample = sampleSize(bounds.outWidth, bounds.outHeight)
-                val bitmap = BitmapFactory.decodeFile(
-                    temporary.absolutePath,
-                    BitmapFactory.Options().apply { inSampleSize = sample }
-                ) ?: error("Android could not decode this image format.")
+                val bitmap = downloadPhotoBitmap(link)
                 runOnUiThread {
                     if (generation == slideGeneration) {
-                        photoView.setImageBitmap(bitmap)
-                        photoView.visibility = View.VISIBLE
-                        videoView.visibility = View.GONE
-                        status.text = "${currentIndex + 1} / ${items.size} — ${item.name}"
-                        scheduleNext()
+                        displayPhoto(bitmap, item, generation)
                     } else {
                         bitmap.recycle()
                     }
@@ -368,10 +399,91 @@ class MainActivity : Activity() {
                         status.text = "Could not display ${item.name}: ${error.message}"
                     }
                 }
-            } finally {
-                temporary.delete()
             }
         }
+    }
+
+    private fun downloadPhotoBitmap(link: String): Bitmap {
+        val temporary = File.createTempFile("frame-", ".media", cacheDir)
+        try {
+            URL(link).openStream().use { input ->
+                temporary.outputStream().use { output -> input.copyTo(output) }
+            }
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(temporary.absolutePath, bounds)
+            val sample = sampleSize(bounds.outWidth, bounds.outHeight)
+            return BitmapFactory.decodeFile(
+                temporary.absolutePath,
+                BitmapFactory.Options().apply { inSampleSize = sample }
+            ) ?: error("Android could not decode this image format.")
+        } finally {
+            temporary.delete()
+        }
+    }
+
+    private fun displayPhoto(bitmap: Bitmap, item: MediaItem, generation: Int) {
+        if (generation != slideGeneration) {
+            bitmap.recycle()
+            return
+        }
+        displayedPhoto = bitmap
+        photoView.setImageBitmap(bitmap)
+        photoView.visibility = View.VISIBLE
+        playerView.visibility = View.GONE
+        status.text = "${currentIndex + 1} / ${items.size} — ${item.name}"
+        scheduleNext()
+        prefetchNextPhoto()
+    }
+
+    private fun prefetchNextPhoto() {
+        if (items.size < 2 || prefetchingPhotoIndex != null) return
+        val nextPhotoIndex = (1 until items.size)
+            .map { (currentIndex + it) % items.size }
+            .firstOrNull { !items[it].isVideo }
+        if (nextPhotoIndex == null) {
+            clearPrefetchedPhoto()
+            return
+        }
+        if (prefetchedPhoto?.index == nextPhotoIndex) return
+
+        clearPrefetchedPhoto()
+        prefetchingPhotoIndex = nextPhotoIndex
+        val item = items[nextPhotoIndex]
+        val generation = playlistGeneration
+        worker.execute {
+            try {
+                val link = getMediaLink("getfilelink", item.fileId)
+                val bitmap = downloadPhotoBitmap(link)
+                runOnUiThread {
+                    if (generation != playlistGeneration) {
+                        bitmap.recycle()
+                        return@runOnUiThread
+                    }
+                    prefetchingPhotoIndex = null
+                    if (currentIndex == nextPhotoIndex && !items[currentIndex].isVideo) {
+                        displayPhoto(bitmap, item, slideGeneration)
+                    } else {
+                        clearPrefetchedPhoto()
+                        prefetchedPhoto = PrefetchedPhoto(nextPhotoIndex, bitmap)
+                        prefetchNextPhoto()
+                    }
+                }
+            } catch (error: Exception) {
+                runOnUiThread {
+                    if (generation == playlistGeneration) {
+                        prefetchingPhotoIndex = null
+                        if (currentIndex == nextPhotoIndex && !items[currentIndex].isVideo) {
+                            status.text = "Could not preload ${item.name}: ${error.message}"
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun clearPrefetchedPhoto() {
+        prefetchedPhoto?.bitmap?.recycle()
+        prefetchedPhoto = null
     }
 
     private fun sampleSize(width: Int, height: Int): Int {
@@ -386,21 +498,39 @@ class MainActivity : Activity() {
 
     private fun playVideo(link: String, item: MediaItem, generation: Int) {
         photoView.visibility = View.GONE
-        videoView.visibility = View.VISIBLE
+        playerView.visibility = View.VISIBLE
         status.text = "${currentIndex + 1} / ${items.size} — ${item.name}"
-        videoView.setOnPreparedListener { player ->
-            if (generation == slideGeneration) player.start()
-        }
-        videoView.setOnCompletionListener {
-            if (generation == slideGeneration) advance()
-        }
-        videoView.setOnErrorListener { _, what, extra ->
-            if (generation == slideGeneration) {
-                status.text = "Could not play ${item.name} (player error $what/$extra). Tap Next."
+        val player = ExoPlayer.Builder(this).build()
+        videoPlayer = player
+        playerView.player = player
+        player.addListener(object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (generation == slideGeneration && playbackState == Player.STATE_ENDED) {
+                    advance()
+                }
             }
-            true
-        }
-        videoView.setVideoURI(Uri.parse(link))
+
+            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                if (generation == slideGeneration) {
+                    status.text = "Could not play ${item.name}: ${error.errorCodeName}. Tap Next."
+                }
+            }
+        })
+        player.setMediaItem(
+            PlayerMediaItem.Builder()
+                .setUri(link)
+                .setMimeType(MimeTypes.APPLICATION_M3U8)
+                .build()
+        )
+        player.prepare()
+        player.playWhenReady = true
+        prefetchNextPhoto()
+    }
+
+    private fun releaseVideoPlayer() {
+        if (::playerView.isInitialized) playerView.player = null
+        videoPlayer?.release()
+        videoPlayer = null
     }
 
     private fun scheduleNext() {

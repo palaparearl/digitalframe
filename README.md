@@ -3,7 +3,7 @@
 An Android proof of concept for a Galaxy Tab A11 that loads a pCloud folder,
 shuffles its photos and videos, and displays one item at a time. It does not
 download the whole folder; each photo is fetched when displayed and videos are
-played from their temporary pCloud file links.
+streamed from pCloud HLS links.
 
 ## Setup
 
@@ -21,6 +21,8 @@ played from their temporary pCloud file links.
 
 The access token is encrypted using an Android Keystore key. Photos are
 downloaded to a temporary cache file only while decoding and then removed.
+While a slide is displayed, the app preloads at most one upcoming photo as a
+screen-sized bitmap in memory.
 The screen stays awake while the slideshow is running. Photos display for 12
 seconds; videos advance when playback completes. Use **Next** to skip an item.
 
@@ -28,9 +30,10 @@ seconds; videos advance when playback completes. Use **Next** to skip an item.
 
 - The first implementation expects the selected folder to return recursive
   contents from pCloud's `listfolder` endpoint.
-- Video seeking and startup performance depend on pCloud's file server and the
-  tablet's supported video codecs. Test representative videos before leaving
-  the frame unattended.
+- Videos use pCloud's HLS streaming/transcoding endpoint and Android Media3.
+  Portrait and landscape video is fitted and centered. Source-video support
+  still depends on pCloud being able to transcode that file; test representative
+  `.mov` and `.mpg` files on the tablet before leaving the frame unattended.
 - This prototype has no automatic relaunch, retry/backoff, playlist refresh,
   video timeout, or long-term kiosk controls yet.
 - Keep the tablet on reliable Wi-Fi. Each replay may transfer the media again.
