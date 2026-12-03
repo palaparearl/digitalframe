@@ -10,6 +10,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.Gravity
+import android.view.LayoutInflater
 import android.view.View
 import android.view.WindowManager
 import android.window.OnBackInvokedCallback
@@ -341,12 +342,14 @@ class MainActivity : Activity() {
             scaleType = ImageView.ScaleType.FIT_CENTER
             visibility = View.GONE
         }
-        playerView = PlayerView(this).apply {
-            useController = false
-            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-            setShutterBackgroundColor(android.graphics.Color.BLACK)
-            visibility = View.GONE
-        }
+        playerView = LayoutInflater.from(this)
+            .inflate(R.layout.player_view_texture, screen, false) as PlayerView
+            .apply {
+                useController = false
+                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                setShutterBackgroundColor(android.graphics.Color.BLACK)
+                visibility = View.GONE
+            }
         screen.addView(photoView, FrameLayout.LayoutParams(-1, -1))
         screen.addView(playerView, FrameLayout.LayoutParams(-1, -1))
 
@@ -657,7 +660,7 @@ class MainActivity : Activity() {
             val width = if (isPortrait) screenHeight else -1
             val height = if (isPortrait) screenWidth else -1
             view.layoutParams = FrameLayout.LayoutParams(width, height, Gravity.CENTER)
-            view.rotation = if (isPortrait) 90f else 0f
+            view.rotation = if (isPortrait) -90f else 0f
         }
     }
 
