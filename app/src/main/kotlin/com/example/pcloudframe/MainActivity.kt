@@ -2,13 +2,19 @@ package com.example.pcloudframe
 
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -23,6 +29,7 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -39,12 +46,21 @@ import android.util.Base64
 private data class MediaItem(
     val fileId: Long,
     val name: String,
-    val isVideo: Boolean
+    val isVideo: Boolean,
+    val width: Int,
+    val height: Int,
+    val rotationDegrees: Int
 )
 
 private data class PrefetchedPhoto(
     val index: Int,
-    val bitmap: Bitmap
+    val bitmap: Bitmap,
+    val isPortrait: Boolean
+)
+
+private data class DecodedPhoto(
+    val bitmap: Bitmap,
+    val isPortrait: Boolean
 )
 
 class MainActivity : Activity() {
@@ -59,6 +75,8 @@ class MainActivity : Activity() {
     private var playlistGeneration = 0
     private var slideTimer: Runnable? = null
     private var videoPlayer: ExoPlayer? = null
+    private var slideshowBackCallback: OnBackInvokedCallback? = null
+    private var slideshowActive = false
     private var prefetchedPhoto: PrefetchedPhoto? = null
     private var prefetchingPhotoIndex: Int? = null
     private var displayedPhoto: Bitmap? = null
@@ -91,7 +109,17 @@ class MainActivity : Activity() {
         handleOAuthReturn(intent.data)
     }
 
+    @Deprecated("Deprecated in Android 13; handled by OnBackInvokedCallback on newer versions.")
+    override fun onBackPressed() {
+        if (slideshowActive) {
+            exitSlideshow()
+        } else {
+            super.onBackPressed()
+        }
+    }
+
     override fun onDestroy() {
+        deactivateSlideshowBack()
         slideTimer?.let { screen.removeCallbacks(it) }
         releaseVideoPlayer()
         clearPrefetchedPhoto()
@@ -102,6 +130,7 @@ class MainActivity : Activity() {
     }
 
     private fun showSettings() {
+        deactivateSlideshowBack()
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         screen = FrameLayout(this)
         val form = LinearLayout(this).apply {
@@ -254,6 +283,7 @@ class MainActivity : Activity() {
                     prefetchingPhotoIndex = null
                     items = found
                     currentIndex = 0
+                    activateSlideshowBack()
                     showSlide()
                 }
             } catch (error: Exception) {
@@ -285,7 +315,14 @@ class MainActivity : Activity() {
                 item.optString("id").removePrefix("f").toLongOrNull() ?: 0L
             }
             if ((isImage || isVideo) && fileId > 0L) {
-                output += MediaItem(fileId, item.optString("name"), isVideo)
+                output += MediaItem(
+                    fileId = fileId,
+                    name = item.optString("name"),
+                    isVideo = isVideo,
+                    width = item.optInt("width"),
+                    height = item.optInt("height"),
+                    rotationDegrees = item.optInt("rotate")
+                )
             }
         }
     }
@@ -300,6 +337,9 @@ class MainActivity : Activity() {
         displayedPhoto = null
         val generation = ++slideGeneration
         val item = items[currentIndex]
+        if (item.isVideo && item.width > 0 && item.height > 0) {
+            setMediaOrientation(item.width, item.height, item.rotationDegrees)
+        }
         screen = FrameLayout(this).apply { setBackgroundColor(android.graphics.Color.BLACK) }
         photoView = ImageView(this).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
@@ -339,7 +379,7 @@ class MainActivity : Activity() {
             val cached = prefetchedPhoto
             if (cached?.index == currentIndex) {
                 prefetchedPhoto = null
-                displayPhoto(cached.bitmap, item, generation)
+                displayPhoto(cached.bitmap, cached.isPortrait, item, generation)
                 return
             }
             if (prefetchingPhotoIndex == currentIndex) return
@@ -367,6 +407,35 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun activateSlideshowBack() {
+        slideshowActive = true
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            slideshowBackCallback == null
+        ) {
+            val callback = OnBackInvokedCallback { exitSlideshow() }
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(
+                OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                callback
+            )
+            slideshowBackCallback = callback
+        }
+    }
+
+    private fun deactivateSlideshowBack() {
+        slideshowActive = false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            slideshowBackCallback?.let {
+                onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it)
+            }
+            slideshowBackCallback = null
+        }
+    }
+
+    private fun exitSlideshow() {
+        deactivateSlideshowBack()
+        finish()
+    }
+
     private fun getMediaLink(method: String, fileId: Long): String {
         val token = accessToken ?: error("pCloud session expired; reconnect.")
         val parameters = mutableMapOf(
@@ -391,12 +460,12 @@ class MainActivity : Activity() {
     private fun loadPhoto(link: String, item: MediaItem, generation: Int) {
         worker.execute {
             try {
-                val bitmap = downloadPhotoBitmap(link)
+                val decoded = downloadPhotoBitmap(link)
                 runOnUiThread {
                     if (generation == slideGeneration) {
-                        displayPhoto(bitmap, item, generation)
+                        displayPhoto(decoded.bitmap, decoded.isPortrait, item, generation)
                     } else {
-                        bitmap.recycle()
+                        decoded.bitmap.recycle()
                     }
                 }
             } catch (error: Exception) {
@@ -409,7 +478,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun downloadPhotoBitmap(link: String): Bitmap {
+    private fun downloadPhotoBitmap(link: String): DecodedPhoto {
         val temporary = File.createTempFile("frame-", ".media", cacheDir)
         try {
             URL(link).openStream().use { input ->
@@ -417,21 +486,79 @@ class MainActivity : Activity() {
             }
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(temporary.absolutePath, bounds)
-            val sample = sampleSize(bounds.outWidth, bounds.outHeight)
-            return BitmapFactory.decodeFile(
+            val orientation = readExifOrientation(temporary)
+            val matrix = exifTransform(orientation)
+            val rotated = orientation in setOf(
+                ExifInterface.ORIENTATION_TRANSPOSE,
+                ExifInterface.ORIENTATION_ROTATE_90,
+                ExifInterface.ORIENTATION_TRANSVERSE,
+                ExifInterface.ORIENTATION_ROTATE_270
+            )
+            val imageWidth = if (rotated) bounds.outHeight else bounds.outWidth
+            val imageHeight = if (rotated) bounds.outWidth else bounds.outHeight
+            val isPortrait = imageHeight > imageWidth
+            val sample = sampleSize(imageWidth, imageHeight, isPortrait)
+            val bitmap = BitmapFactory.decodeFile(
                 temporary.absolutePath,
                 BitmapFactory.Options().apply { inSampleSize = sample }
             ) ?: error("Android could not decode this image format.")
+            val orientedBitmap = if (orientation == ExifInterface.ORIENTATION_NORMAL ||
+                orientation == ExifInterface.ORIENTATION_UNDEFINED
+            ) {
+                bitmap
+            } else {
+                Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+                    .also { if (it !== bitmap) bitmap.recycle() }
+            }
+            return DecodedPhoto(orientedBitmap, isPortrait)
         } finally {
             temporary.delete()
         }
     }
 
-    private fun displayPhoto(bitmap: Bitmap, item: MediaItem, generation: Int) {
+    private fun readExifOrientation(file: File): Int =
+        try {
+            ExifInterface(file.absolutePath).getAttributeInt(
+                ExifInterface.TAG_ORIENTATION,
+                ExifInterface.ORIENTATION_NORMAL
+            )
+        } catch (error: IOException) {
+            android.util.Log.w("PCloudPhotoFrame", "Could not read image orientation.", error)
+            ExifInterface.ORIENTATION_NORMAL
+        }
+
+    private fun exifTransform(orientation: Int): Matrix = Matrix().apply {
+        when (orientation) {
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> setScale(-1f, 1f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> setRotate(180f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> {
+                setRotate(180f)
+                postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_TRANSPOSE -> {
+                setRotate(90f)
+                postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_ROTATE_90 -> setRotate(90f)
+            ExifInterface.ORIENTATION_TRANSVERSE -> {
+                setRotate(-90f)
+                postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_ROTATE_270 -> setRotate(-90f)
+        }
+    }
+
+    private fun displayPhoto(
+        bitmap: Bitmap,
+        isPortrait: Boolean,
+        item: MediaItem,
+        generation: Int
+    ) {
         if (generation != slideGeneration) {
             bitmap.recycle()
             return
         }
+        setMediaOrientation(isPortrait)
         displayedPhoto = bitmap
         photoView.setImageBitmap(bitmap)
         photoView.visibility = View.VISIBLE
@@ -459,18 +586,22 @@ class MainActivity : Activity() {
         worker.execute {
             try {
                 val link = getMediaLink("getfilelink", item.fileId)
-                val bitmap = downloadPhotoBitmap(link)
+                val decoded = downloadPhotoBitmap(link)
                 runOnUiThread {
                     if (generation != playlistGeneration) {
-                        bitmap.recycle()
+                        decoded.bitmap.recycle()
                         return@runOnUiThread
                     }
                     prefetchingPhotoIndex = null
                     if (currentIndex == nextPhotoIndex && !items[currentIndex].isVideo) {
-                        displayPhoto(bitmap, item, slideGeneration)
+                        displayPhoto(decoded.bitmap, decoded.isPortrait, item, slideGeneration)
                     } else {
                         clearPrefetchedPhoto()
-                        prefetchedPhoto = PrefetchedPhoto(nextPhotoIndex, bitmap)
+                        prefetchedPhoto = PrefetchedPhoto(
+                            nextPhotoIndex,
+                            decoded.bitmap,
+                            decoded.isPortrait
+                        )
                         prefetchNextPhoto()
                     }
                 }
@@ -492,14 +623,32 @@ class MainActivity : Activity() {
         prefetchedPhoto = null
     }
 
-    private fun sampleSize(width: Int, height: Int): Int {
-        val targetWidth = resources.displayMetrics.widthPixels
-        val targetHeight = resources.displayMetrics.heightPixels
+    private fun sampleSize(width: Int, height: Int, isPortrait: Boolean): Int {
+        val displayWidth = resources.displayMetrics.widthPixels
+        val displayHeight = resources.displayMetrics.heightPixels
+        val displayIsPortrait = displayHeight > displayWidth
+        val targetWidth = if (displayIsPortrait == isPortrait) displayWidth else displayHeight
+        val targetHeight = if (displayIsPortrait == isPortrait) displayHeight else displayWidth
         var sample = 1
         while (width / sample > targetWidth * 2 || height / sample > targetHeight * 2) {
             sample *= 2
         }
         return sample
+    }
+
+    private fun setMediaOrientation(width: Int, height: Int, rotationDegrees: Int = 0) {
+        val rotated = rotationDegrees % 180 != 0
+        val isPortrait = if (rotated) width > height else height > width
+        setMediaOrientation(isPortrait)
+    }
+
+    private fun setMediaOrientation(isPortrait: Boolean) {
+        val orientation = if (isPortrait) {
+            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+        }
+        if (requestedOrientation != orientation) requestedOrientation = orientation
     }
 
     private fun playVideo(link: String, item: MediaItem, generation: Int) {
@@ -510,6 +659,15 @@ class MainActivity : Activity() {
         videoPlayer = player
         playerView.player = player
         player.addListener(object : Player.Listener {
+            override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
+                if (generation == slideGeneration &&
+                    videoSize.width > 0 &&
+                    videoSize.height > 0
+                ) {
+                    setMediaOrientation(videoSize.width, videoSize.height)
+                }
+            }
+
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (generation == slideGeneration && playbackState == Player.STATE_ENDED) {
                     advance()
