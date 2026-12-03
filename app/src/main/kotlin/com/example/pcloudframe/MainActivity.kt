@@ -221,7 +221,7 @@ class MainActivity : Activity() {
             try {
                 val response = apiRequest(
                     "listfolder",
-                    mapOf("path" to path, "recursive" to "1", "auth" to token)
+                    mapOf("path" to path, "recursive" to "1", "access_token" to token)
                 )
                 val found = mutableListOf<MediaItem>()
                 collectMedia(response.optJSONObject("metadata"), found)
@@ -328,7 +328,7 @@ class MainActivity : Activity() {
         val token = accessToken ?: error("pCloud session expired; reconnect.")
         val response = apiRequest(
             "getfilelink",
-            mapOf("fileid" to fileId.toString(), "auth" to token)
+            mapOf("fileid" to fileId.toString(), "access_token" to token)
         )
         val host = response.optJSONArray("hosts")?.optString(0)
             ?.takeIf { it.matches(Regex("[a-zA-Z0-9.-]+")) && it.endsWith(".pcloud.com") }
@@ -431,7 +431,15 @@ class MainActivity : Activity() {
                 ?: error("pCloud returned HTTP $statusCode with no response body.")
             val json = JSONObject(body)
             val result = json.optInt("result", -1)
-            if (result != 0) error("pCloud API returned error $result.")
+            if (result != 0) {
+                val detail = json.optString("error").takeIf { it.isNotBlank() }
+                val message = if (detail == null) {
+                    "pCloud API returned error $result."
+                } else {
+                    "pCloud API returned error $result: $detail"
+                }
+                error(message)
+            }
             return json
         } finally {
             connection.disconnect()
