@@ -17,7 +17,6 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.media3.common.MediaItem as PlayerMediaItem
-import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -348,7 +347,7 @@ class MainActivity : Activity() {
         worker.execute {
             try {
                 val link = if (item.isVideo) {
-                    getMediaLink("gethlslink", item.fileId)
+                    getMediaLink("getvideolink", item.fileId)
                 } else {
                     getMediaLink("getfilelink", item.fileId)
                 }
@@ -519,7 +518,7 @@ class MainActivity : Activity() {
         player.setMediaItem(
             PlayerMediaItem.Builder()
                 .setUri(link)
-                .setMimeType(MimeTypes.APPLICATION_M3U8)
+                .setMimeType("video/x-flv")
                 .build()
         )
         player.prepare()
