@@ -30,7 +30,8 @@ seconds; videos advance when playback completes. Use **Next** to skip an item.
 
 - The first implementation expects the selected folder to return recursive
   contents from pCloud's `listfolder` endpoint.
-- Videos use pCloud's transcoded FLV links and Android Media3. Portrait and
+- Videos use pCloud's transcoded FLV links and Android Media3, requesting a
+  4 Mbps video bitrate while leaving adaptive streaming enabled. Portrait and
   landscape video is fitted and centered. Source-video support still depends
   on pCloud being able to transcode that file; test representative `.mov` and
   `.mpg` files on the tablet before leaving the frame unattended.

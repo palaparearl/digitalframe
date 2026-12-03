@@ -369,9 +369,16 @@ class MainActivity : Activity() {
 
     private fun getMediaLink(method: String, fileId: Long): String {
         val token = accessToken ?: error("pCloud session expired; reconnect.")
+        val parameters = mutableMapOf(
+            "fileid" to fileId.toString(),
+            "access_token" to token
+        )
+        if (method == "getvideolink") {
+            parameters["vbitrate"] = "4000"
+        }
         val response = apiRequest(
             method,
-            mapOf("fileid" to fileId.toString(), "access_token" to token)
+            parameters
         )
         val host = response.optJSONArray("hosts")?.optString(0)
             ?.takeIf { it.matches(Regex("[a-zA-Z0-9.-]+")) && it.endsWith(".pcloud.com") }
