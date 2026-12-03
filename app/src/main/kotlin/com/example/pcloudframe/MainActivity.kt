@@ -9,6 +9,7 @@ import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
@@ -20,6 +21,7 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.media3.common.MediaItem as PlayerMediaItem
@@ -63,6 +65,10 @@ private data class DecodedPhoto(
     val isPortrait: Boolean
 )
 
+private const val PHOTO_DURATION_MS = 12_000L
+private const val ERROR_SKIP_DURATION_MS = 5_000L
+private const val TIMELINE_UPDATE_INTERVAL_MS = 100L
+
 class MainActivity : Activity() {
     private val worker = Executors.newSingleThreadExecutor()
     private val preferences by lazy { getSharedPreferences("frame", MODE_PRIVATE) }
@@ -74,6 +80,8 @@ class MainActivity : Activity() {
     private var slideGeneration = 0
     private var playlistGeneration = 0
     private var slideTimer: Runnable? = null
+    private var timelineTimer: Runnable? = null
+    private var loadingTimer: Runnable? = null
     private var videoPlayer: ExoPlayer? = null
     private var slideshowBackCallback: OnBackInvokedCallback? = null
     private var slideshowActive = false
@@ -83,6 +91,10 @@ class MainActivity : Activity() {
 
     private lateinit var screen: FrameLayout
     private lateinit var status: TextView
+    private lateinit var timelineBar: View
+    private lateinit var loadingOverlay: LinearLayout
+    private lateinit var loadingProgress: ProgressBar
+    private lateinit var loadingText: TextView
     private lateinit var folderInput: EditText
     private lateinit var clientIdInput: EditText
     private lateinit var photoView: ImageView
@@ -121,6 +133,8 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         deactivateSlideshowBack()
         slideTimer?.let { screen.removeCallbacks(it) }
+        stopTimeline()
+        loadingTimer?.let { screen.removeCallbacks(it) }
         releaseVideoPlayer()
         clearPrefetchedPhoto()
         displayedPhoto?.recycle()
@@ -131,6 +145,9 @@ class MainActivity : Activity() {
 
     private fun showSettings() {
         deactivateSlideshowBack()
+        stopTimeline()
+        loadingTimer?.let { screen.removeCallbacks(it) }
+        loadingTimer = null
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         screen = FrameLayout(this)
         val form = LinearLayout(this).apply {
@@ -331,6 +348,9 @@ class MainActivity : Activity() {
         if (items.isEmpty()) return
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         slideTimer?.let { screen.removeCallbacks(it) }
+        stopTimeline()
+        loadingTimer?.let { screen.removeCallbacks(it) }
+        loadingTimer = null
         releaseVideoPlayer()
         if (::photoView.isInitialized) photoView.setImageDrawable(null)
         displayedPhoto?.recycle()
@@ -344,13 +364,51 @@ class MainActivity : Activity() {
         }
         playerView = (LayoutInflater.from(this)
             .inflate(R.layout.player_view_texture, screen, false) as PlayerView).apply {
-            useController = false
-            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-            setShutterBackgroundColor(android.graphics.Color.BLACK)
-            visibility = View.GONE
-        }
+                useController = false
+                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                setShutterBackgroundColor(android.graphics.Color.BLACK)
+                visibility = View.GONE
+            }
         screen.addView(photoView, FrameLayout.LayoutParams(-1, -1))
         screen.addView(playerView, FrameLayout.LayoutParams(-1, -1))
+        timelineBar = View(this).apply {
+            setBackgroundColor(0x66FFFFFF)
+            pivotX = 0f
+        }
+        val timelineHeight = (2 * resources.displayMetrics.density).toInt().coerceAtLeast(1)
+        screen.addView(
+            timelineBar,
+            FrameLayout.LayoutParams(-1, timelineHeight, Gravity.TOP)
+        )
+
+        loadingProgress = ProgressBar(
+            this,
+            null,
+            android.R.attr.progressBarStyleHorizontal
+        ).apply {
+            max = 100
+            isIndeterminate = true
+        }
+        loadingText = TextView(this).apply {
+            setTextColor(android.graphics.Color.WHITE)
+            textSize = 16f
+            gravity = Gravity.CENTER
+            maxWidth = (360 * resources.displayMetrics.density).toInt()
+        }
+        loadingOverlay = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(24, 16, 24, 16)
+            setBackgroundColor(0xCC000000.toInt())
+            visibility = View.GONE
+            addView(loadingProgress, LinearLayout.LayoutParams(-1, -2))
+            addView(loadingText, LinearLayout.LayoutParams(-1, -2))
+        }
+        loadingOverlay.minimumWidth = (240 * resources.displayMetrics.density).toInt()
+        screen.addView(
+            loadingOverlay,
+            FrameLayout.LayoutParams(-2, -2, Gravity.CENTER)
+        )
 
         val overlay = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -378,7 +436,7 @@ class MainActivity : Activity() {
             setMediaContentOrientation(playerView, isPortrait, generation)
         }
 
-        status.text = "Loading ${item.name}…"
+        showLoading("Loading ${item.name}…")
         if (!item.isVideo) {
             val cached = prefetchedPhoto
             if (cached?.index == currentIndex) {
@@ -440,6 +498,12 @@ class MainActivity : Activity() {
 
     private fun exitSlideshow() {
         deactivateSlideshowBack()
+        startActivity(
+            Intent(Intent.ACTION_MAIN).apply {
+                addCategory(Intent.CATEGORY_HOME)
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK
+            }
+        )
         finish()
     }
 
@@ -467,7 +531,16 @@ class MainActivity : Activity() {
     private fun loadPhoto(link: String, item: MediaItem, generation: Int) {
         worker.execute {
             try {
-                val decoded = downloadPhotoBitmap(link)
+                val decoded = downloadPhotoBitmap(link) { percentage ->
+                    runOnUiThread {
+                        if (generation == slideGeneration) {
+                            showLoading(
+                                "Downloading ${item.name} — $percentage%",
+                                percentage
+                            )
+                        }
+                    }
+                }
                 runOnUiThread {
                     if (generation == slideGeneration) {
                         displayPhoto(decoded.bitmap, decoded.isPortrait, item, generation)
@@ -488,11 +561,48 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun downloadPhotoBitmap(link: String): DecodedPhoto {
+    private fun downloadPhotoBitmap(
+        link: String,
+        onProgress: ((Int) -> Unit)? = null
+    ): DecodedPhoto {
         val temporary = File.createTempFile("frame-", ".media", cacheDir)
         try {
-            URL(link).openStream().use { input ->
-                temporary.outputStream().use { output -> input.copyTo(output) }
+            val connection = URL(link).openConnection() as HttpURLConnection
+            connection.connectTimeout = 15_000
+            connection.readTimeout = 30_000
+            connection.instanceFollowRedirects = true
+            try {
+                val responseCode = connection.responseCode
+                if (responseCode !in 200..299) {
+                    error("pCloud media download returned HTTP $responseCode.")
+                }
+                val totalBytes = connection.contentLengthLong
+                connection.inputStream.use { input ->
+                    temporary.outputStream().use { output ->
+                        val buffer = ByteArray(8 * 1024)
+                        var bytesRead = 0L
+                        var lastProgressUpdate = 0L
+                        while (true) {
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            output.write(buffer, 0, count)
+                            bytesRead += count
+                            if (totalBytes > 0) {
+                                val now = SystemClock.elapsedRealtime()
+                                if (now - lastProgressUpdate >= 150L ||
+                                    bytesRead >= totalBytes
+                                ) {
+                                    val percentage =
+                                        (bytesRead * 100 / totalBytes).toInt().coerceIn(0, 100)
+                                    onProgress?.invoke(percentage)
+                                    lastProgressUpdate = now
+                                }
+                            }
+                        }
+                    }
+                }
+            } finally {
+                connection.disconnect()
             }
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(temporary.absolutePath, bounds)
@@ -568,6 +678,7 @@ class MainActivity : Activity() {
             bitmap.recycle()
             return
         }
+        hideLoading()
         setMediaContentOrientation(photoView, isPortrait, generation)
         displayedPhoto = bitmap
         photoView.setImageBitmap(bitmap)
@@ -663,6 +774,45 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun showLoading(message: String, percentage: Int? = null) {
+        loadingOverlay.visibility = View.VISIBLE
+        val progress = percentage?.coerceIn(0, 100)
+        loadingProgress.isIndeterminate = progress == null
+        if (progress != null) loadingProgress.progress = progress
+        loadingText.text = message
+    }
+
+    private fun hideLoading() {
+        if (::loadingOverlay.isInitialized) loadingOverlay.visibility = View.GONE
+        loadingTimer?.let { screen.removeCallbacks(it) }
+        loadingTimer = null
+    }
+
+    private fun updateVideoBufferProgress(
+        player: ExoPlayer,
+        item: MediaItem,
+        generation: Int
+    ) {
+        loadingTimer?.let { screen.removeCallbacks(it) }
+        loadingTimer = null
+        if (generation != slideGeneration || player !== videoPlayer) return
+        if (player.playbackState != Player.STATE_BUFFERING) {
+            hideLoading()
+            return
+        }
+
+        val percentage = player.bufferedPercentage.takeIf { it > 0 }
+        val message = if (percentage == null) {
+            "Buffering ${item.name}…"
+        } else {
+            "Buffering ${item.name} — $percentage% buffered"
+        }
+        showLoading(message, percentage)
+        val timer = Runnable { updateVideoBufferProgress(player, item, generation) }
+        loadingTimer = timer
+        screen.postDelayed(timer, 500L)
+    }
+
     private fun playVideo(link: String, item: MediaItem, generation: Int) {
         photoView.visibility = View.GONE
         playerView.visibility = View.VISIBLE
@@ -685,8 +835,16 @@ class MainActivity : Activity() {
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
-                if (generation == slideGeneration && playbackState == Player.STATE_ENDED) {
-                    advance()
+                if (generation == slideGeneration) {
+                    when (playbackState) {
+                        Player.STATE_BUFFERING ->
+                            updateVideoBufferProgress(player, item, generation)
+                        Player.STATE_READY -> hideLoading()
+                        Player.STATE_ENDED -> {
+                            hideLoading()
+                            advance()
+                        }
+                    }
                 }
             }
 
@@ -707,6 +865,7 @@ class MainActivity : Activity() {
         )
         player.prepare()
         player.playWhenReady = true
+        startVideoTimeline(player, generation)
         prefetchNextPhoto()
     }
 
@@ -717,14 +876,17 @@ class MainActivity : Activity() {
     }
 
     private fun scheduleNext() {
+        startFixedTimeline(PHOTO_DURATION_MS, slideGeneration)
         val timer = Runnable { advance() }
         slideTimer = timer
-        screen.postDelayed(timer, 12_000L)
+        screen.postDelayed(timer, PHOTO_DURATION_MS)
     }
 
     private fun scheduleSkipAfterError(message: String, generation: Int) {
+        hideLoading()
+        startFixedTimeline(ERROR_SKIP_DURATION_MS, generation)
         slideTimer?.let { screen.removeCallbacks(it) }
-        var secondsRemaining = 5
+        var secondsRemaining = (ERROR_SKIP_DURATION_MS / 1_000L).toInt()
         status.text = "$message Skipping in ${secondsRemaining}s..."
         val timer = object : Runnable {
             override fun run() {
@@ -740,6 +902,48 @@ class MainActivity : Activity() {
         }
         slideTimer = timer
         screen.postDelayed(timer, 1_000L)
+    }
+
+    private fun stopTimeline() {
+        timelineTimer?.let { screen.removeCallbacks(it) }
+        timelineTimer = null
+    }
+
+    private fun startFixedTimeline(durationMs: Long, generation: Int) {
+        stopTimeline()
+        timelineBar.scaleX = 1f
+        val startedAt = SystemClock.elapsedRealtime()
+        val timer = object : Runnable {
+            override fun run() {
+                if (generation != slideGeneration) return
+                val elapsed = SystemClock.elapsedRealtime() - startedAt
+                val progress = (1f - elapsed.toFloat() / durationMs).coerceIn(0f, 1f)
+                timelineBar.scaleX = progress
+                if (elapsed < durationMs) {
+                    screen.postDelayed(this, TIMELINE_UPDATE_INTERVAL_MS)
+                }
+            }
+        }
+        timelineTimer = timer
+        screen.post(timer)
+    }
+
+    private fun startVideoTimeline(player: ExoPlayer, generation: Int) {
+        stopTimeline()
+        timelineBar.scaleX = 1f
+        val timer = object : Runnable {
+            override fun run() {
+                if (generation != slideGeneration || player !== videoPlayer) return
+                val duration = player.duration
+                if (duration > 0) {
+                    val remaining = (duration - player.currentPosition).coerceIn(0L, duration)
+                    timelineBar.scaleX = remaining.toFloat() / duration.toFloat()
+                }
+                screen.postDelayed(this, TIMELINE_UPDATE_INTERVAL_MS)
+            }
+        }
+        timelineTimer = timer
+        screen.post(timer)
     }
 
     private fun advance() {

@@ -31,7 +31,14 @@ The screen stays awake while the slideshow is running. Photos display for 12
 seconds; videos advance when playback completes. If a media item fails to load
 or play, the app displays a 5-second countdown before skipping it. Use **Next**
 to skip an item immediately, or use the device Back button/gesture to exit to
-the previous screen or launcher.
+the tablet's Home screen.
+While media loads or video buffering occurs, a centered progress indicator is
+shown. Photo download percentages appear when pCloud provides the file size;
+otherwise the indicator remains indeterminate. Video percentages show the
+buffered portion reported by Media3.
+A subtle fixed bar at the top of the app shrinks as each item approaches its
+next transition; it follows the photo timer or the video's playback position
+and stays fixed while media is rotated.
 
 ## Prototype limitations
 
