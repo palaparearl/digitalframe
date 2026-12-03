@@ -2,7 +2,6 @@ package com.example.pcloudframe
 
 import android.app.Activity
 import android.content.Intent
-import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
@@ -46,10 +45,7 @@ import android.util.Base64
 private data class MediaItem(
     val fileId: Long,
     val name: String,
-    val isVideo: Boolean,
-    val width: Int,
-    val height: Int,
-    val rotationDegrees: Int
+    val isVideo: Boolean
 )
 
 private data class PrefetchedPhoto(
@@ -318,10 +314,7 @@ class MainActivity : Activity() {
                 output += MediaItem(
                     fileId = fileId,
                     name = item.optString("name"),
-                    isVideo = isVideo,
-                    width = item.optInt("width"),
-                    height = item.optInt("height"),
-                    rotationDegrees = item.optInt("rotate")
+                    isVideo = isVideo
                 )
             }
         }
@@ -337,9 +330,6 @@ class MainActivity : Activity() {
         displayedPhoto = null
         val generation = ++slideGeneration
         val item = items[currentIndex]
-        if (item.isVideo && item.width > 0 && item.height > 0) {
-            setMediaOrientation(item.width, item.height, item.rotationDegrees)
-        }
         screen = FrameLayout(this).apply { setBackgroundColor(android.graphics.Color.BLACK) }
         photoView = ImageView(this).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
@@ -400,7 +390,10 @@ class MainActivity : Activity() {
             } catch (error: Exception) {
                 runOnUiThread {
                     if (generation == slideGeneration) {
-                        status.text = "Could not open ${item.name}: ${error.message}"
+                        scheduleSkipAfterError(
+                            "Could not open ${item.name}: ${error.message}.",
+                            generation
+                        )
                     }
                 }
             }
@@ -471,7 +464,10 @@ class MainActivity : Activity() {
             } catch (error: Exception) {
                 runOnUiThread {
                     if (generation == slideGeneration) {
-                        status.text = "Could not display ${item.name}: ${error.message}"
+                        scheduleSkipAfterError(
+                            "Could not display ${item.name}: ${error.message}.",
+                            generation
+                        )
                     }
                 }
             }
@@ -558,7 +554,6 @@ class MainActivity : Activity() {
             bitmap.recycle()
             return
         }
-        setMediaOrientation(isPortrait)
         displayedPhoto = bitmap
         photoView.setImageBitmap(bitmap)
         photoView.visibility = View.VISIBLE
@@ -610,7 +605,10 @@ class MainActivity : Activity() {
                     if (generation == playlistGeneration) {
                         prefetchingPhotoIndex = null
                         if (currentIndex == nextPhotoIndex && !items[currentIndex].isVideo) {
-                            status.text = "Could not preload ${item.name}: ${error.message}"
+                            scheduleSkipAfterError(
+                                "Could not preload ${item.name}: ${error.message}.",
+                                slideGeneration
+                            )
                         }
                     }
                 }
@@ -636,21 +634,6 @@ class MainActivity : Activity() {
         return sample
     }
 
-    private fun setMediaOrientation(width: Int, height: Int, rotationDegrees: Int = 0) {
-        val rotated = rotationDegrees % 180 != 0
-        val isPortrait = if (rotated) width > height else height > width
-        setMediaOrientation(isPortrait)
-    }
-
-    private fun setMediaOrientation(isPortrait: Boolean) {
-        val orientation = if (isPortrait) {
-            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-        } else {
-            ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-        }
-        if (requestedOrientation != orientation) requestedOrientation = orientation
-    }
-
     private fun playVideo(link: String, item: MediaItem, generation: Int) {
         photoView.visibility = View.GONE
         playerView.visibility = View.VISIBLE
@@ -659,15 +642,6 @@ class MainActivity : Activity() {
         videoPlayer = player
         playerView.player = player
         player.addListener(object : Player.Listener {
-            override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
-                if (generation == slideGeneration &&
-                    videoSize.width > 0 &&
-                    videoSize.height > 0
-                ) {
-                    setMediaOrientation(videoSize.width, videoSize.height)
-                }
-            }
-
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (generation == slideGeneration && playbackState == Player.STATE_ENDED) {
                     advance()
@@ -676,7 +650,10 @@ class MainActivity : Activity() {
 
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                 if (generation == slideGeneration) {
-                    status.text = "Could not play ${item.name}: ${error.errorCodeName}. Tap Next."
+                    scheduleSkipAfterError(
+                        "Could not play ${item.name}: ${error.errorCodeName}.",
+                        generation
+                    )
                 }
             }
         })
@@ -701,6 +678,26 @@ class MainActivity : Activity() {
         val timer = Runnable { advance() }
         slideTimer = timer
         screen.postDelayed(timer, 12_000L)
+    }
+
+    private fun scheduleSkipAfterError(message: String, generation: Int) {
+        slideTimer?.let { screen.removeCallbacks(it) }
+        var secondsRemaining = 5
+        status.text = "$message Skipping in ${secondsRemaining}s..."
+        val timer = object : Runnable {
+            override fun run() {
+                if (generation != slideGeneration) return
+                secondsRemaining--
+                if (secondsRemaining == 0) {
+                    advance()
+                } else {
+                    status.text = "$message Skipping in ${secondsRemaining}s..."
+                    screen.postDelayed(this, 1_000L)
+                }
+            }
+        }
+        slideTimer = timer
+        screen.postDelayed(timer, 1_000L)
     }
 
     private fun advance() {
