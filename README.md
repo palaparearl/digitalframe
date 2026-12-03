@@ -24,8 +24,9 @@ downloaded to a temporary cache file only while decoding and then removed.
 While a slide is displayed, the app preloads at most one upcoming photo as a
 screen-sized bitmap in memory. The app stays in landscape regardless of the
 system auto-rotate setting or physical tablet rotation. Photos honor their
-EXIF orientation, videos honor their encoded orientation, and both fit the
-screen without cropping while the controls stay in place.
+EXIF orientation and videos honor their encoded orientation. Portrait media
+rotates within its own view to use the landscape display; the app controls stay
+in place and media is not cropped.
 The screen stays awake while the slideshow is running. Photos display for 12
 seconds; videos advance when playback completes. If a media item fails to load
 or play, the app displays a 5-second countdown before skipping it. Use **Next**

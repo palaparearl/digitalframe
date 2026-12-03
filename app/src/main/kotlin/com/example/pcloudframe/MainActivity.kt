@@ -45,7 +45,10 @@ import android.util.Base64
 private data class MediaItem(
     val fileId: Long,
     val name: String,
-    val isVideo: Boolean
+    val isVideo: Boolean,
+    val width: Int,
+    val height: Int,
+    val rotationDegrees: Int
 )
 
 private data class PrefetchedPhoto(
@@ -314,7 +317,10 @@ class MainActivity : Activity() {
                 output += MediaItem(
                     fileId = fileId,
                     name = item.optString("name"),
-                    isVideo = isVideo
+                    isVideo = isVideo,
+                    width = item.optInt("width"),
+                    height = item.optInt("height"),
+                    rotationDegrees = item.optInt("rotate")
                 )
             }
         }
@@ -363,6 +369,12 @@ class MainActivity : Activity() {
         overlay.addView(nextButton)
         screen.addView(overlay, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
         setContentView(screen)
+
+        if (item.isVideo && item.width > 0 && item.height > 0) {
+            val rotated = item.rotationDegrees % 180 != 0
+            val isPortrait = if (rotated) item.width > item.height else item.height > item.width
+            setMediaContentOrientation(playerView, isPortrait, generation)
+        }
 
         status.text = "Loading ${item.name}…"
         if (!item.isVideo) {
@@ -554,6 +566,7 @@ class MainActivity : Activity() {
             bitmap.recycle()
             return
         }
+        setMediaContentOrientation(photoView, isPortrait, generation)
         displayedPhoto = bitmap
         photoView.setImageBitmap(bitmap)
         photoView.visibility = View.VISIBLE
@@ -634,6 +647,20 @@ class MainActivity : Activity() {
         return sample
     }
 
+    private fun setMediaContentOrientation(view: View, isPortrait: Boolean, generation: Int) {
+        screen.post {
+            if (generation != slideGeneration) return@post
+            val screenWidth = screen.width
+            val screenHeight = screen.height
+            if (screenWidth <= 0 || screenHeight <= 0) return@post
+
+            val width = if (isPortrait) screenHeight else -1
+            val height = if (isPortrait) screenWidth else -1
+            view.layoutParams = FrameLayout.LayoutParams(width, height, Gravity.CENTER)
+            view.rotation = if (isPortrait) 90f else 0f
+        }
+    }
+
     private fun playVideo(link: String, item: MediaItem, generation: Int) {
         photoView.visibility = View.GONE
         playerView.visibility = View.VISIBLE
@@ -642,6 +669,19 @@ class MainActivity : Activity() {
         videoPlayer = player
         playerView.player = player
         player.addListener(object : Player.Listener {
+            override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
+                if (generation == slideGeneration &&
+                    videoSize.width > 0 &&
+                    videoSize.height > 0
+                ) {
+                    setMediaContentOrientation(
+                        playerView,
+                        videoSize.height > videoSize.width,
+                        generation
+                    )
+                }
+            }
+
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (generation == slideGeneration && playbackState == Player.STATE_ENDED) {
                     advance()
