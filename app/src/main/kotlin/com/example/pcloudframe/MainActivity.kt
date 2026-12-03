@@ -342,14 +342,13 @@ class MainActivity : Activity() {
             scaleType = ImageView.ScaleType.FIT_CENTER
             visibility = View.GONE
         }
-        playerView = LayoutInflater.from(this)
-            .inflate(R.layout.player_view_texture, screen, false) as PlayerView
-            .apply {
-                useController = false
-                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                setShutterBackgroundColor(android.graphics.Color.BLACK)
-                visibility = View.GONE
-            }
+        playerView = (LayoutInflater.from(this)
+            .inflate(R.layout.player_view_texture, screen, false) as PlayerView).apply {
+            useController = false
+            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+            setShutterBackgroundColor(android.graphics.Color.BLACK)
+            visibility = View.GONE
+        }
         screen.addView(photoView, FrameLayout.LayoutParams(-1, -1))
         screen.addView(playerView, FrameLayout.LayoutParams(-1, -1))
 
