@@ -33,7 +33,6 @@ import android.util.Base64
 
 private data class MediaItem(
     val fileId: Long,
-    val path: String,
     val name: String,
     val isVideo: Boolean
 )
@@ -251,18 +250,18 @@ class MainActivity : Activity() {
             }
             val contentType = item.optString("contenttype").lowercase()
             val extension = item.optString("name").substringAfterLast('.', "").lowercase()
-            val isImage = contentType.startsWith("image/") ||
+            val category = item.optInt("category")
+            val isImage = category == 1 || contentType.startsWith("image/") ||
                 extension in setOf("jpg", "jpeg", "png", "gif", "webp", "heic", "bmp")
-            val isVideo = contentType.startsWith("video/") ||
+            val isVideo = category == 2 || contentType.startsWith("video/") ||
                 extension in setOf("mp4", "m4v", "mov", "mkv", "webm", "3gp")
             val fileId = if (item.has("fileid")) {
                 item.optLong("fileid")
             } else {
                 item.optString("id").removePrefix("f").toLongOrNull() ?: 0L
             }
-            val path = item.optString("path")
-            if ((isImage || isVideo) && fileId > 0L && path.isNotBlank()) {
-                output += MediaItem(fileId, path, item.optString("name"), isVideo)
+            if ((isImage || isVideo) && fileId > 0L) {
+                output += MediaItem(fileId, item.optString("name"), isVideo)
             }
         }
     }
