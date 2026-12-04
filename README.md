@@ -17,7 +17,9 @@ streamed from pCloud's transcoded video links.
    `app` configuration on the tablet.
 5. Enter the registered app's client ID and the pCloud folder path beginning
    with `/`, for example `/Family Photos`. Tap **Connect pCloud**, approve
-   access in the browser, return to the app, and tap **Start slideshow**.
+   access in the browser, return to the app, and tap **Start slideshow**. The
+   client ID field masks its contents, and **Start slideshow** is highlighted
+   as the primary action.
 
 The access token is encrypted using an Android Keystore key. Photos are
 downloaded to a temporary cache file only while decoding and then removed.
@@ -31,7 +33,9 @@ The screen stays awake while the slideshow is running. Photos display for 12
 seconds; videos advance when playback completes. If a media item fails to load
 or play, the app displays a 5-second countdown before skipping it. Use **Next**
 to skip an item immediately, or use the device Back button/gesture to exit to
-the app's pCloud setup screen.
+the app's pCloud setup screen. Press and hold the displayed media to pause;
+release to resume. Photo time remaining and the fixed progress bar are
+preserved while paused, and video playback pauses in place.
 While media loads or video buffering occurs, a centered progress indicator is
 shown. Photo download percentages appear when pCloud provides the file size;
 otherwise the indicator remains indeterminate. Video percentages show the

@@ -2,17 +2,23 @@ package com.example.pcloudframe
 
 import android.app.Activity
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Color
 import android.graphics.Matrix
+import android.graphics.Typeface
 import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import android.text.InputType
 import android.view.Gravity
 import android.view.LayoutInflater
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
@@ -80,8 +86,13 @@ class MainActivity : Activity() {
     private var slideGeneration = 0
     private var playlistGeneration = 0
     private var slideTimer: Runnable? = null
+    private var slideDeadlineMs: Long? = null
+    private var pausedPhotoRemainingMs: Long? = null
     private var timelineTimer: Runnable? = null
     private var loadingTimer: Runnable? = null
+    private var holdPauseRunnable: Runnable? = null
+    private var touchPausedSlideshow = false
+    private var slideshowPaused = false
     private var videoPlayer: ExoPlayer? = null
     private var slideshowBackCallback: OnBackInvokedCallback? = null
     private var slideshowActive = false
@@ -92,6 +103,7 @@ class MainActivity : Activity() {
     private lateinit var screen: FrameLayout
     private lateinit var status: TextView
     private lateinit var timelineBar: View
+    private lateinit var pauseIndicator: TextView
     private lateinit var loadingOverlay: LinearLayout
     private lateinit var loadingProgress: ProgressBar
     private lateinit var loadingText: TextView
@@ -121,6 +133,35 @@ class MainActivity : Activity() {
         handleOAuthReturn(intent.data)
     }
 
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                cancelPendingHoldPause()
+                if (slideshowActive && !isTouchingNextButton(event)) {
+                    val generation = slideGeneration
+                    val pauseRunnable = Runnable {
+                        if (generation == slideGeneration && pauseCurrentSlide()) {
+                            touchPausedSlideshow = true
+                        }
+                    }
+                    holdPauseRunnable = pauseRunnable
+                    screen.postDelayed(
+                        pauseRunnable,
+                        ViewConfiguration.getLongPressTimeout().toLong()
+                    )
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                cancelPendingHoldPause()
+                if (touchPausedSlideshow) {
+                    touchPausedSlideshow = false
+                    resumeCurrentSlide()
+                }
+            }
+        }
+        return super.dispatchTouchEvent(event)
+    }
+
     @Deprecated("Deprecated in Android 13; handled by OnBackInvokedCallback on newer versions.")
     override fun onBackPressed() {
         if (slideshowActive) {
@@ -132,6 +173,7 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         deactivateSlideshowBack()
+        cancelPendingHoldPause()
         slideTimer?.let { screen.removeCallbacks(it) }
         stopTimeline()
         loadingTimer?.let { screen.removeCallbacks(it) }
@@ -145,6 +187,11 @@ class MainActivity : Activity() {
 
     private fun showSettings() {
         deactivateSlideshowBack()
+        cancelPendingHoldPause()
+        touchPausedSlideshow = false
+        slideshowPaused = false
+        pausedPhotoRemainingMs = null
+        slideDeadlineMs = null
         if (::screen.isInitialized) {
             slideTimer?.let { screen.removeCallbacks(it) }
             slideTimer = null
@@ -183,6 +230,7 @@ class MainActivity : Activity() {
         clientIdInput = EditText(this).apply {
             hint = "pCloud app client ID"
             setSingleLine(true)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             setText(preferences.getString("clientId", ""))
         }
         form.addView(clientIdInput)
@@ -200,6 +248,14 @@ class MainActivity : Activity() {
         })
         form.addView(Button(this).apply {
             text = "Start slideshow"
+            textSize = 18f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            backgroundTintList = ColorStateList.valueOf(Color.rgb(21, 101, 192))
+            val density = resources.displayMetrics.density
+            minimumHeight = (56 * density).toInt()
+            setPadding((24 * density).toInt(), (12 * density).toInt(),
+                (24 * density).toInt(), (12 * density).toInt())
             setOnClickListener { loadPlaylist() }
         })
         form.addView(Button(this).apply {
@@ -359,8 +415,14 @@ class MainActivity : Activity() {
 
     private fun showSlide() {
         if (items.isEmpty()) return
+        cancelPendingHoldPause()
+        touchPausedSlideshow = false
+        slideshowPaused = false
+        slideDeadlineMs = null
+        pausedPhotoRemainingMs = null
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         slideTimer?.let { screen.removeCallbacks(it) }
+        slideTimer = null
         stopTimeline()
         loadingTimer?.let { screen.removeCallbacks(it) }
         loadingTimer = null
@@ -420,6 +482,20 @@ class MainActivity : Activity() {
         loadingOverlay.minimumWidth = (240 * resources.displayMetrics.density).toInt()
         screen.addView(
             loadingOverlay,
+            FrameLayout.LayoutParams(-2, -2, Gravity.CENTER)
+        )
+        pauseIndicator = TextView(this).apply {
+            text = "Paused"
+            setTextColor(Color.WHITE)
+            textSize = 20f
+            setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setPadding(24, 16, 24, 16)
+            setBackgroundColor(0xCC000000.toInt())
+            visibility = View.GONE
+        }
+        screen.addView(
+            pauseIndicator,
             FrameLayout.LayoutParams(-2, -2, Gravity.CENTER)
         )
 
@@ -780,6 +856,77 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun cancelPendingHoldPause() {
+        holdPauseRunnable?.let { if (::screen.isInitialized) screen.removeCallbacks(it) }
+        holdPauseRunnable = null
+    }
+
+    private fun isTouchingNextButton(event: MotionEvent): Boolean {
+        if (!::nextButton.isInitialized || !nextButton.isShown) return false
+        val location = IntArray(2)
+        nextButton.getLocationOnScreen(location)
+        return event.rawX >= location[0] &&
+            event.rawX < location[0] + nextButton.width &&
+            event.rawY >= location[1] &&
+            event.rawY < location[1] + nextButton.height
+    }
+
+    private fun pauseCurrentSlide(): Boolean {
+        if (!slideshowActive || slideshowPaused) return false
+        val deadline = slideDeadlineMs
+        if (deadline != null) {
+            val remaining = (deadline - SystemClock.elapsedRealtime())
+                .coerceIn(0L, PHOTO_DURATION_MS)
+            slideTimer?.let { screen.removeCallbacks(it) }
+            slideTimer = null
+            slideDeadlineMs = null
+            pausedPhotoRemainingMs = remaining
+            stopTimeline()
+            timelineBar.scaleX = remaining.toFloat() / PHOTO_DURATION_MS.toFloat()
+        } else {
+            val player = videoPlayer ?: return false
+            if (slideTimer != null ||
+                (player.playbackState != Player.STATE_BUFFERING &&
+                    player.playbackState != Player.STATE_READY)
+            ) {
+                return false
+            }
+            pausedPhotoRemainingMs = null
+            player.pause()
+            hideLoading()
+        }
+        slideshowPaused = true
+        pauseIndicator.visibility = View.VISIBLE
+        return true
+    }
+
+    private fun resumeCurrentSlide() {
+        if (!slideshowPaused) return
+        slideshowPaused = false
+        pauseIndicator.visibility = View.GONE
+        val remaining = pausedPhotoRemainingMs
+        if (remaining != null) {
+            pausedPhotoRemainingMs = null
+            if (remaining == 0L) {
+                advance()
+            } else {
+                scheduleNext(
+                    remaining,
+                    remaining.toFloat() / PHOTO_DURATION_MS.toFloat()
+                )
+            }
+            return
+        }
+
+        val player = videoPlayer ?: return
+        if (slideTimer == null && items.getOrNull(currentIndex)?.isVideo == true) {
+            player.play()
+            if (player.playbackState == Player.STATE_BUFFERING) {
+                updateVideoBufferProgress(player, items[currentIndex], slideGeneration)
+            }
+        }
+    }
+
     private fun showLoading(message: String, percentage: Int? = null) {
         loadingOverlay.visibility = View.VISIBLE
         val progress = percentage?.coerceIn(0, 100)
@@ -881,14 +1028,26 @@ class MainActivity : Activity() {
         videoPlayer = null
     }
 
-    private fun scheduleNext() {
-        startFixedTimeline(PHOTO_DURATION_MS, slideGeneration)
-        val timer = Runnable { advance() }
+    private fun scheduleNext(
+        durationMs: Long = PHOTO_DURATION_MS,
+        initialProgress: Float = 1f
+    ) {
+        slideDeadlineMs = SystemClock.elapsedRealtime() + durationMs
+        startFixedTimeline(durationMs, slideGeneration, initialProgress)
+        val timer = Runnable {
+            slideDeadlineMs = null
+            advance()
+        }
         slideTimer = timer
-        screen.postDelayed(timer, PHOTO_DURATION_MS)
+        screen.postDelayed(timer, durationMs)
     }
 
     private fun scheduleSkipAfterError(message: String, generation: Int) {
+        slideshowPaused = false
+        touchPausedSlideshow = false
+        pausedPhotoRemainingMs = null
+        slideDeadlineMs = null
+        if (::pauseIndicator.isInitialized) pauseIndicator.visibility = View.GONE
         hideLoading()
         startFixedTimeline(ERROR_SKIP_DURATION_MS, generation)
         slideTimer?.let { screen.removeCallbacks(it) }
@@ -915,15 +1074,21 @@ class MainActivity : Activity() {
         timelineTimer = null
     }
 
-    private fun startFixedTimeline(durationMs: Long, generation: Int) {
+    private fun startFixedTimeline(
+        durationMs: Long,
+        generation: Int,
+        initialProgress: Float = 1f
+    ) {
         stopTimeline()
-        timelineBar.scaleX = 1f
+        timelineBar.scaleX = initialProgress
+        if (durationMs <= 0L) return
         val startedAt = SystemClock.elapsedRealtime()
         val timer = object : Runnable {
             override fun run() {
                 if (generation != slideGeneration) return
                 val elapsed = SystemClock.elapsedRealtime() - startedAt
-                val progress = (1f - elapsed.toFloat() / durationMs).coerceIn(0f, 1f)
+                val progress =
+                    (initialProgress * (1f - elapsed.toFloat() / durationMs)).coerceIn(0f, 1f)
                 timelineBar.scaleX = progress
                 if (elapsed < durationMs) {
                     screen.postDelayed(this, TIMELINE_UPDATE_INTERVAL_MS)
