@@ -29,6 +29,10 @@ system auto-rotate setting or physical tablet rotation. Photos honor their
 EXIF orientation and videos honor their encoded orientation. Portrait media
 rotates 90 degrees counterclockwise within its own view to use the landscape
 display; the app controls stay in place and media is not cropped.
+When the app is running and the tablet screen times out or the power button is
+pressed once, the app wakes the tablet and immediately starts the slideshow
+using the saved pCloud session and folder. The app must remain installed and
+its process must still be running.
 The screen stays awake while the slideshow is running. Photos display for 12
 seconds; videos advance when playback completes. If a media item fails to load
 or play, the app displays a 5-second countdown before skipping it. Use **Next**

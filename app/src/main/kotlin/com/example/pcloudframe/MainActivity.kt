@@ -1,7 +1,10 @@
 package com.example.pcloudframe
 
 import android.app.Activity
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -12,6 +15,7 @@ import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.os.SystemClock
 import android.text.InputType
 import android.view.Gravity
@@ -96,6 +100,7 @@ class MainActivity : Activity() {
     private var videoPlayer: ExoPlayer? = null
     private var slideshowBackCallback: OnBackInvokedCallback? = null
     private var slideshowActive = false
+    private var screenOffReceiverRegistered = false
     private var prefetchedPhoto: PrefetchedPhoto? = null
     private var prefetchingPhotoIndex: Int? = null
     private var displayedPhoto: Bitmap? = null
@@ -113,6 +118,14 @@ class MainActivity : Activity() {
     private lateinit var playerView: PlayerView
     private lateinit var nextButton: Button
 
+    private val screenOffReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == Intent.ACTION_SCREEN_OFF) {
+                wakeScreenAndStartSlideshow()
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         accessToken = try {
@@ -124,6 +137,7 @@ class MainActivity : Activity() {
         apiHost = preferences.getString("apiHost", apiHost) ?: apiHost
         showSettings()
         handleOAuthReturn(intent?.data)
+        registerScreenOffReceiver()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -172,6 +186,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        unregisterScreenOffReceiver()
         deactivateSlideshowBack()
         cancelPendingHoldPause()
         slideTimer?.let { screen.removeCallbacks(it) }
@@ -183,6 +198,52 @@ class MainActivity : Activity() {
         displayedPhoto = null
         worker.shutdownNow()
         super.onDestroy()
+    }
+
+    private fun registerScreenOffReceiver() {
+        val filter = IntentFilter(Intent.ACTION_SCREEN_OFF)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(screenOffReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(screenOffReceiver, filter)
+        }
+        screenOffReceiverRegistered = true
+    }
+
+    private fun unregisterScreenOffReceiver() {
+        if (screenOffReceiverRegistered) {
+            unregisterReceiver(screenOffReceiver)
+            screenOffReceiverRegistered = false
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun wakeScreenAndStartSlideshow() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        } else {
+            window.addFlags(
+                WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                    WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+            )
+        }
+
+        val powerManager = getSystemService(POWER_SERVICE) as PowerManager
+        val wakeLock = powerManager.newWakeLock(
+            PowerManager.SCREEN_BRIGHT_WAKE_LOCK or
+                PowerManager.ACQUIRE_CAUSES_WAKEUP or
+                PowerManager.ON_AFTER_RELEASE,
+            "pCloudPhotoFrame:screenOffSlideshow"
+        )
+        wakeLock.acquire(5_000L)
+
+        if (!slideshowActive &&
+            accessToken != null &&
+            folderInput.text.toString().trim().isNotEmpty()
+        ) {
+            loadPlaylist()
+        }
     }
 
     private fun showSettings() {
